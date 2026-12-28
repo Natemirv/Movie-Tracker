@@ -26,10 +26,13 @@
   }
   .stats { display: flex; justify-content: center; gap: 20px; margin-top: 8px; font-size: 12px; color: var(--muted); }
   .stats b { color: var(--ink); font-size: 15px; display: block; text-align: center; }
-  .gear { position: absolute; right: 0; top: 0; background: none; border: none; font-size: 20px; cursor: pointer; opacity: .7; }
+  .gear { position: absolute; left: 0; top: 0; background: none; border: none; font-size: 20px; cursor: pointer; opacity: .7; }
   .gear:hover { opacity: 1; }
-  .syncpill { position: absolute; left: 0; top: 4px; font-size: 10.5px; color: var(--muted); }
-  .syncpill.on { color: var(--green); }
+  .syncbtn { position: absolute; right: 0; top: 0; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--gold);
+    background: var(--gold); color: #191204; font-size: 13px; font-weight: 800; cursor: pointer; white-space: nowrap; }
+  .syncbtn:hover { filter: brightness(1.08); }
+  .syncbtn.on { background: rgba(61,220,132,.1); border-color: var(--green); color: var(--green); }
+  .syncbtn:disabled { opacity: .6; cursor: default; }
 
   /* search */
   .search-wrap { position: relative; margin-bottom: 16px; }
@@ -79,7 +82,6 @@
     border-radius: 20px; padding: 6px 13px; font-size: 12.5px; font-weight: 700; color: var(--muted);
     cursor: pointer; font-family: inherit; }
   .prov img { width: 20px; height: 20px; border-radius: 5px; }
-  .prov.mine { border-color: var(--green); color: var(--green); background: rgba(61,220,132,.1); }
   .avail { color: var(--green); font-weight: 800; }
   .avail.free { color: var(--gold); }
   .thinking { font-size: 13px; color: var(--muted); }
@@ -203,6 +205,8 @@
     opacity: 0; transition: opacity .25s; pointer-events: none; max-width: 90vw; text-align: center; }
   .toast.show { opacity: 1; }
   @media (max-width: 480px) {
+    h1 { font-size: 16px; letter-spacing: 0; line-height: 32px; }
+    .syncbtn { padding: 8px 9px; font-size: 12px; }
     .grid { grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 9px; }
     .modal-top img, .modal-top .noimg { width: 96px; }
     .starin .s { font-size: 30px; }
@@ -212,9 +216,9 @@
 <body>
 <div class="wrap">
   <header>
-    <span class="syncpill" id="syncPill"></span>
+    <button class="gear" id="gearBtn" title="Settings" aria-label="Settings">⚙️</button>
     <h1>🎬 MOVIE TRACKER</h1>
-    <button class="gear" id="gearBtn" title="Settings">⚙️</button>
+    <button class="syncbtn" id="syncBtn">Sync</button>
     <div class="stats">
       <span><b id="sWatched">0</b>watched</span>
       <span><b id="sAvg">–</b>avg ★</span>
@@ -253,7 +257,7 @@
     <div class="grid" id="findGrid"><div class="empty"><span class="big">✨</span>Pick a vibe and hit “Show picks”.<br>Suggestions come from TMDB's top-rated lists — movies you've already seen or queued are hidden.</div></div>
   </div>
   <div class="panel" id="panel-settings"><div id="settingsBody"></div></div>
-  <div style="text-align:center;color:#3a415c;font-size:11px;margin-top:34px">v1.7</div>
+  <div style="text-align:center;color:#3a415c;font-size:11px;margin-top:34px">v1.8</div>
 </div>
 
 <div class="overlay" id="overlay"><div class="modal" id="modal"></div></div>
@@ -298,12 +302,13 @@ const ERAS = { "Any":null, "2020s":["2020-01-01","2029-12-31"], "2010s":["2010-0
 const LENGTHS = { "Any":null, "< 90m":90, "< 2h":120, "< 2.5h":150 };
 
 /* ---- streaming providers (data via TMDB / JustWatch) ---- */
-function myFlat(w){ return (w.provFlat||[]).filter(id=>S.myProviders[id]); }
-function watchable(w){ return myFlat(w).length > 0 || (w.provFree||[]).length > 0; }
+function watchable(w){ return (w.provFlat||[]).length > 0 || (w.provFree||[]).length > 0; }
 function provName(id){
   const e = (S.provCatalog||[]).find(x=>x[0]==id);
   return e ? e[1] : "streaming";
 }
+// first service we know the name of, else whichever comes first
+function mainProv(ids){ return ids.find(id=>(S.provCatalog||[]).some(x=>x[0]==id)) || ids[0]; }
 async function ensureCatalog(){
   if (!S.key) return;
   if (S.provCatalog && S.provCatalogAt && Date.now()-S.provCatalogAt < 30*864e5) return;
@@ -321,13 +326,14 @@ async function ensureCatalog(){
 let S = loadStore();
 let activeGenre = "All", currentTab = "watched", pendingToken = null;
 let activeMood = "All", underTwo = false;
-let findMood = "Any", findEra = "Any", findLen = "Any", findResults = [], findFree = false;
+let findMood = "Any", findEra = "Any", findLen = "Any", findResults = [], findStream = false;
 let watchOnly = false;
 let curRecs = [], curSimHost = null, curSimSource = null;
 const rtPending = {};
+let syncing = false;
 
 function loadStore() {
-  let base = { key:"", session:"", accountId:null, watched:{}, watchlist:{}, myProviders:{}, provCatalog:null, provCatalogAt:0 };
+  let base = { key:"", session:"", accountId:null, watched:{}, watchlist:{}, provCatalog:null, provCatalogAt:0 };
   try { return Object.assign(base, JSON.parse(localStorage.getItem("movietracker")) || {}); }
   catch(e){ return base; }
 }
@@ -566,12 +572,12 @@ async function loadWatchBox(m){
         (rent.length ? "Not on any streaming service — rent/buy only." : "No streaming info available.")+'</div></div>';
       return;
     }
-    const chip = (p, mine, fr)=>'<span class="prov'+(mine?" mine":"")+'">'+
+    const chip = (p, fr)=>'<span class="prov">'+
       (p.logo_path?'<img src="'+IMG+'w45'+p.logo_path+'" alt="">':"")+esc(p.provider_name)+
-      (mine?" ✓":(fr?" · free":""))+'</span>';
+      (fr?" · free":"")+'</span>';
     box.innerHTML = '<div class="sec"><span class="lbl">Where to watch (US)</span><div class="provrow">'+
-      flat.map(p=>chip(p, !!S.myProviders[p.provider_id], false)).join("")+
-      free.map(p=>chip(p, false, true)).join("")+'</div></div>';
+      flat.map(p=>chip(p, false)).join("")+
+      free.map(p=>chip(p, true)).join("")+'</div></div>';
   } catch(e){ if (box.isConnected) box.innerHTML = ""; }
 }
 
@@ -620,7 +626,8 @@ async function fetchAllPages(path){
   return out;
 }
 async function fullSync(quiet){
-  if (!S.session || !S.accountId) return;
+  if (!S.session || !S.accountId || syncing) return;
+  syncing = true; renderSyncBtn();
   try {
     const rated = await fetchAllPages("/account/"+S.accountId+"/rated/movies");
     const remoteRated = {};
@@ -651,6 +658,7 @@ async function fullSync(quiet){
     save(); render();
     if (!quiet) toast("Synced with TMDB ✓");
   } catch(e){ if (!quiet) toast("Sync failed"); }
+  finally { syncing = false; renderSyncBtn(); }
 }
 
 /* ================= auth ================= */
@@ -658,8 +666,10 @@ async function startLogin(){
   try {
     const j = await tmdb("/authentication/token/new");
     pendingToken = j.request_token;
-    const redirect = location.origin.startsWith("http") ? "?redirect_to="+encodeURIComponent(location.origin+location.pathname) : "";
-    window.open("https://www.themoviedb.org/authenticate/"+pendingToken+redirect, "_blank");
+    const url = "https://www.themoviedb.org/authenticate/"+pendingToken;
+    // hosted: go in this tab, TMDB sends the user back here and boot() finishes the login
+    if (location.origin.startsWith("http")){ location.href = url+"?redirect_to="+encodeURIComponent(location.origin+location.pathname); return; }
+    window.open(url, "_blank");
     renderSettings();
   } catch(e){ toast("Could not start login — check API key"); }
 }
@@ -671,11 +681,11 @@ async function finishLogin(token){
     S.accountId = acct.id;
     save(); pendingToken=null;
     toast("Logged in as "+(acct.username||"you")+" ✓");
-    renderSettings(); renderSyncPill();
+    renderSettings(); renderSyncBtn();
     fullSync(true);
   } catch(e){ toast("Login not finished — did you approve on TMDB?"); }
 }
-function logout(){ S.session=""; S.accountId=null; save(); renderSettings(); renderSyncPill(); toast("Logged out"); }
+function logout(){ S.session=""; S.accountId=null; save(); renderSettings(); renderSyncBtn(); toast("Logged out"); }
 
 /* ================= export / import ================= */
 function exportData(){
@@ -721,8 +731,8 @@ function renderFindChips(){
   document.getElementById("flRow").innerHTML = Object.keys(LENGTHS).map(k=>
     '<button class="chip'+(k===findLen?" active":"")+'" data-fl="'+k+'">'+k+'</button>').join("");
   document.getElementById("fsRow").innerHTML =
-    '<button class="chip'+(!findFree?" active":"")+'" data-fs="any">Any</button>'+
-    '<button class="chip'+(findFree?" active":"")+'" data-fs="free">▶ Free for me</button>';
+    '<button class="chip'+(!findStream?" active":"")+'" data-fs="any">Any</button>'+
+    '<button class="chip'+(findStream?" active":"")+'" data-fs="stream">▶ Streaming now</button>';
 }
 async function runFind(shuffle){
   if (!S.key){ openSettings(); return; }
@@ -736,24 +746,10 @@ async function runFind(shuffle){
   if (era){ if (era[0]) base["primary_release_date.gte"]=era[0]; if (era[1]) base["primary_release_date.lte"]=era[1]; }
   if (lim){ base["with_runtime.lte"] = String(lim); base["with_runtime.gte"]="60"; }
   try {
-    let res = [];
-    if (findFree){
-      const mine = Object.keys(S.myProviders);
-      if (!mine.length) toast("Tip: pick your services in Settings for better results");
-      const calls = [];
-      if (mine.length) calls.push(tmdb("/discover/movie", Object.assign({}, base,
-        { watch_region:"US", with_watch_providers: mine.join("|"), with_watch_monetization_types:"flatrate" })));
-      calls.push(tmdb("/discover/movie", Object.assign({}, base,
-        { watch_region:"US", with_watch_monetization_types:"free|ads" })));
-      const js = await Promise.all(calls.map(p=>p.catch(()=>({results:[]}))));
-      const seen = {};
-      js.forEach(j=>(j.results||[]).forEach(r=>{ if (!seen[r.id]){ seen[r.id]=1; res.push(r); } }));
-      res.sort((a,b)=>(b.vote_average||0)-(a.vote_average||0));
-    } else {
-      let j = await tmdb("/discover/movie", base);
-      res = j.results || [];
-      if (!res.length && base.page !== "1"){ base.page="1"; j = await tmdb("/discover/movie", base); res = j.results||[]; }
-    }
+    if (findStream) Object.assign(base, { watch_region:"US", with_watch_monetization_types:"flatrate|free|ads" });
+    let j = await tmdb("/discover/movie", base);
+    let res = j.results || [];
+    if (!res.length && base.page !== "1"){ base.page="1"; j = await tmdb("/discover/movie", base); res = j.results||[]; }
     findResults = res.map(movieFromTmdb).filter(m=>!S.watched[m.id] && !S.watchlist[m.id]).slice(0,18);
     // TMDB's runtime filter has data gaps — verify against real runtimes when a length is set
     if (lim && findResults.length){
@@ -771,10 +767,33 @@ async function runFind(shuffle){
 document.getElementById("gearBtn").addEventListener("click", openSettings);
 function openSettings(){ currentTab="settings"; showTab(); renderSettings(); }
 
-function renderSyncPill(){
-  const p = document.getElementById("syncPill");
-  if (S.session){ p.textContent = "● synced"; p.className = "syncpill on"; }
-  else { p.textContent = "○ local only"; p.className = "syncpill"; }
+function renderSyncBtn(){
+  const b = document.getElementById("syncBtn");
+  b.className = "syncbtn"+(S.session?" on":"");
+  b.disabled = syncing;
+  b.textContent = syncing ? "Syncing…" : (S.session ? "✓ Synced" : "Sync");
+  b.title = S.session ? "Sync again now" : "Sync with a free TMDB account";
+}
+document.getElementById("syncBtn").addEventListener("click", ()=>{
+  if (S.session) fullSync(false);
+  else if (!S.key) openSettings();
+  else openSyncModal();
+});
+function openSyncModal(){
+  const modal = document.getElementById("modal");
+  modal.innerHTML = '<h2>Sync your movies</h2>'+
+    '<p style="font-size:14px;color:var(--muted);line-height:1.6;margin-top:10px">Sign in with a free TMDB account (The Movie Database) and your ratings and watchlist will save to it, so they show up on your phone and laptop. Anything you already rated there comes in too.</p>'+
+    '<p style="font-size:14px;color:var(--muted);line-height:1.6;margin-top:10px">You approve it on TMDB\'s site, then it brings you back here.</p>'+
+    '<div class="modal-actions"><button class="btn" id="syncGo">Continue to TMDB</button>'+
+    '<button class="btn ghost" id="syncCancel">Not now</button></div>';
+  document.getElementById("syncGo").onclick = async e=>{
+    e.target.disabled = true;
+    await startLogin();
+    if (!location.origin.startsWith("http")){ closeModal(); if (pendingToken) openSettings(); }
+    else e.target.disabled = false;
+  };
+  document.getElementById("syncCancel").onclick = closeModal;
+  document.getElementById("overlay").classList.add("open");
 }
 
 function render(){
@@ -831,7 +850,7 @@ function render(){
     '<button class="chip'+(activeMood==="All"?" active":"")+'" data-moodf="All">All</button>'+
     Object.keys(MOODS).map(k=>'<button class="chip'+(k===activeMood?" active":"")+'" data-moodf="'+k+'">'+MOODS[k][0]+" "+MOODS[k][1]+'</button>').join("")+
     '<button class="chip'+(underTwo?" active":"")+'" id="underTwoBtn">⏱ under 2h</button>'+
-    '<button class="chip'+(watchOnly?" active":"")+'" id="watchOnlyBtn">▶ can watch now</button>'+
+    '<button class="chip'+(watchOnly?" active":"")+'" id="watchOnlyBtn">▶ streaming now</button>'+
     '<button class="chip" id="pickBtn" style="border-color:var(--gold);color:var(--gold)">🎲 Pick for me</button>' : "";
 
   // watchlist
@@ -842,7 +861,7 @@ function render(){
     return '<div class="wl-item">'+posterImg(m,"","w154")+
     '<div class="wl-info"><div class="wl-title">'+esc(m.title)+(m.year?'<span class="yr">'+m.year+'</span>':"")+'</div>'+
     '<div class="wl-sub">'+(m.genres||[]).slice(0,2).join(" · ")+(m.runtime?' · '+fmtRuntime(m.runtime):"")+
-    (myFlat(m).length?' <span class="avail">▶ '+esc(provName(myFlat(m)[0]))+'</span>'
+    ((m.provFlat||[]).length?' <span class="avail">▶ '+esc(provName(mainProv(m.provFlat)))+'</span>'
       :((m.provFree||[]).length?' <span class="avail free">▶ free · '+esc(provName(m.provFree[0]))+'</span>':""))+'</div>'+
     (mk?'<button class="chip mood-mini" data-cycle="'+m.id+'" title="Tap to change mood">'+mk[0]+" "+mk[1]+'</button>':"")+
     '</div>'+
@@ -851,7 +870,7 @@ function render(){
   }).join("") : '<div class="empty">Nothing matches this filter.</div>')
     : '<div class="empty"><span class="big">🎟️</span>Watchlist is empty.<br>Search a movie above and hit “Watchlist”.</div>';
 
-  renderSyncPill();
+  renderSyncBtn();
   ensureRuntimes();
 }
 
@@ -882,7 +901,7 @@ document.addEventListener("click", e=>{
   const fl = e.target.closest("[data-fl]");
   if (fl){ findLen = fl.getAttribute("data-fl"); renderFindChips(); runFind(false); return; }
   const fs = e.target.closest("[data-fs]");
-  if (fs){ findFree = fs.getAttribute("data-fs")==="free"; renderFindChips(); runFind(false); return; }
+  if (fs){ findStream = fs.getAttribute("data-fs")==="stream"; renderFindChips(); runFind(false); return; }
   if (e.target.closest("#findGo")){ runFind(false); return; }
   if (e.target.closest("#findShuffle")){ runFind(true); return; }
   const ff = e.target.closest("[data-find]");
@@ -952,16 +971,7 @@ function renderSettings(){
           : '<button class="btn" id="loginBtn" '+(hasKey?"":"disabled")+'>Log in with TMDB</button>'))+
     '</div>'+
 
-    '<div class="setcard"><h3>3 · My streaming services</h3>'+
-    '<p>Tap what you pay for. Watchlist movies you can stream get a ▶ badge, and the “can watch now” filter uses this.</p>'+
-    '<div class="provrow" id="provPick">'+
-    (S.provCatalog ? S.provCatalog.map(p=>
-      '<button class="prov'+(S.myProviders[p[0]]?" mine":"")+'" data-prov="'+p[0]+'">'+
-      (p[2]?'<img src="'+IMG+'w45'+p[2]+'" alt="">':"")+esc(p[1])+(S.myProviders[p[0]]?" ✓":"")+'</button>').join("")
-      : '<span class="thinking">'+(hasKey?"Loading services…":"Add your API key first.")+'</span>')+
-    '</div></div>'+
-
-    '<div class="setcard"><h3>4 · Backup</h3>'+
+    '<div class="setcard"><h3>3 · Backup</h3>'+
     '<p>Download everything (including notes and rewatch answers) as a file, or load a backup from another device.</p>'+
     '<div class="setrow"><button class="btn small ghost" id="expBtn">⬇ Export</button>'+
     '<button class="btn small ghost" id="impBtn">⬆ Import</button>'+
@@ -984,14 +994,6 @@ function renderSettings(){
   document.getElementById("expBtn").onclick = exportData;
   document.getElementById("impBtn").onclick = ()=>document.getElementById("impFile").click();
   document.getElementById("impFile").onchange = e=>{ if (e.target.files[0]) importData(e.target.files[0]); };
-  document.querySelectorAll("[data-prov]").forEach(b=>{
-    b.onclick = ()=>{
-      const id = b.getAttribute("data-prov");
-      if (S.myProviders[id]) delete S.myProviders[id]; else S.myProviders[id] = true;
-      save(); renderSettings(); render();
-    };
-  });
-  if (!S.provCatalog && hasKey) ensureCatalog().then(renderSettings);
 }
 
 /* ================= boot ================= */
@@ -1001,12 +1003,15 @@ function renderSettings(){
   // v1.4 migration: auto-assign moods to existing watchlist items
   Object.values(S.watchlist).forEach(w=>{ if (!w.mood) w.mood = moodFromGenres(w.genres); });
   renderFindChips();
-  if (S.key) ensureCatalog();
+  if (S.key) ensureCatalog().then(render);
   // returning from TMDB redirect login?
   const p = new URLSearchParams(location.search);
   if (p.get("request_token") && p.get("approved")==="true"){
     history.replaceState(null,"",location.pathname);
     S.key ? finishLogin(p.get("request_token")) : null;
+  } else if (p.get("denied")==="true"){
+    history.replaceState(null,"",location.pathname);
+    toast("Sync not turned on");
   }
   render();
   if (!S.key){ openSettings(); }
